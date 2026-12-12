@@ -3,13 +3,15 @@
 Run it with:   streamlit run app.py
 """
 from datetime import date
+from urllib.parse import urlparse
 
 import altair as alt
 import pandas as pd
+import requests
 import streamlit as st
 
 from excel_export import build_workbook
-from scrapers import company, job_postings as jp, search_interest as si
+from scrapers import company, extra_sources as xs, job_postings as jp, search_interest as si
 
 st.set_page_config(page_title="Alt Data Tracker", page_icon="📈", layout="wide")
 
@@ -148,6 +150,7 @@ if run and ticker:
 
         st.write("Job postings (career sites + LinkedIn)…")
         names = tuple(dict.fromkeys(brand_list + [name]))
+        st.session_state["names"] = list(names)
         jobs, log = get_jobs(names, careers_url.strip(), use_linkedin)
         st.session_state["jobs"] = jobs
         st.session_state["jobs_log"] = log
@@ -170,8 +173,8 @@ profile = st.session_state["profile"]
 name = profile.get("Name") or profile["Short name"]
 st.header(f"{name} ({ticker})")
 
-tab_over, tab_search, tab_jobs, tab_wiki, tab_dl = st.tabs(
-    ["Overview", "Search interest", "Job postings", "Wikipedia views", "Download Excel"],
+tab_over, tab_search, tab_jobs, tab_wiki, tab_more, tab_dl = st.tabs(
+    ["Overview", "Search interest", "Job postings", "Wikipedia views", "Suggested scrapes", "Download Excel"],
     key="active_tab",
     on_change="rerun",  # remembers which tab you're on, e.g. after uploading a file
 )
@@ -294,6 +297,78 @@ with tab_wiki:
             hide_index=True, width="stretch")
         st.line_chart(wiki, color=SERIES_COLORS[: len(wiki.columns)], y_label="Page views per month")
 
+
+# ---- Suggested scrapes
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def _run_extra_cached(key, names, profile_items):
+    return xs.SOURCE_BY_KEY[key].run(list(names), dict(profile_items))
+
+
+def run_extra(key, names, profile_items):
+    """Run one extra source. Returns the result dict, or {"error": message}. Errors aren't cached."""
+    try:
+        return _run_extra_cached(key, names, profile_items)
+    except xs.SourceUnavailable as e:
+        return {"error": str(e)}
+    except requests.RequestException as e:
+        host = urlparse(getattr(e.request, "url", "") or "").netloc or "the website"
+        return {"error": f"Couldn't reach {host}. The site may be down or blocking requests; try again later."}
+    except Exception as e:  # keep the app alive if a website changes its format
+        return {"error": f"Something went wrong ({type(e).__name__}: {e})."}
+
+
+with tab_more:
+    names = st.session_state.get("names", [profile["Short name"]])
+    st.markdown(
+        f"Based on **{profile.get('Industry') or profile.get('Sector') or 'this company'}**, here are more "
+        "free data sources worth scraping. Tick the ones you want and press **Run selected scrapes**."
+    )
+    sugg = xs.suggest(profile)
+    picked = []
+    for row in sugg.to_dict("records"):
+        badge = {"High": "🟢", "Medium": "🟡", "Low": "⚪"}[row["Fit"]]
+        if st.checkbox(f"{badge} **{row['Source']}** ({row['Fit']} fit)", value=row["Fit"] == "High",
+                       key=f"pick_{row['key']}"):
+            picked.append(row["key"])
+        st.caption(f"{row['What it collects']} {row['Why it matters']} *{row['Why suggested']}*")
+    search_names = st.text_input("Names to search for", value=", ".join(names),
+                                 help="Comma separated. Company and brand names work best.")
+    if st.button("Run selected scrapes", type="primary", disabled=not picked):
+        results = st.session_state.setdefault("extra_results", {})
+        bar = st.progress(0.0)
+        for i, key in enumerate(picked):
+            bar.progress(i / len(picked), text=f"Scraping {xs.SOURCE_BY_KEY[key].name}…")
+            results[key] = run_extra(key, tuple(split_list(search_names) or names),
+                                     tuple((k, v) for k, v in profile.items() if isinstance(v, (str, int, float))))
+        bar.empty()
+
+    for key, res in st.session_state.get("extra_results", {}).items():
+        src = xs.SOURCE_BY_KEY[key]
+        st.divider()
+        st.subheader(src.name)
+        if "error" in res:
+            st.warning(res["error"])
+            continue
+        if res.get("note"):
+            st.caption(res["note"])
+        if res.get("chart") is not None:
+            title, cdf = res["chart"]
+            if cdf is not None and not cdf.empty:
+                st.markdown(f"**{title}**")
+                st.line_chart(cdf, color=SERIES_COLORS[: len(cdf.columns)])
+        for i, (tname, tdf) in enumerate(res["tables"].items()):
+            with st.expander(f"{tname} ({len(tdf):,} rows)", expanded=i == 0):
+                cfg = {"URL": st.column_config.LinkColumn("Link", display_text="open")} if "URL" in tdf.columns else None
+                st.dataframe(tdf, hide_index=True, width="stretch", column_config=cfg)
+
+    ideas = xs.custom_ideas(profile)
+    if ideas:
+        st.divider()
+        st.subheader("More ideas (need a custom scraper)")
+        st.caption("These depend on one specific website, so they aren't one-click yet. Ask Claude to build any of them.")
+        for idea in ideas:
+            st.markdown(f"- {idea}")
+
 # ---- Download
 with tab_dl:
     trends = None
@@ -309,7 +384,9 @@ with tab_dl:
         by_cat, by_loc, by_src = st.session_state["jobs_summary"]
         jobs_block = {"postings": st.session_state["jobs"], "by_category": by_cat, "by_location": by_loc,
                       "by_source": by_src}
-    xlsx = build_workbook(ticker, profile, st.session_state.get("price"), trends, wiki_block, jobs_block)
+    extras = [(xs.SOURCE_BY_KEY[k].name, r) for k, r in st.session_state.get("extra_results", {}).items()
+              if "error" not in r]
+    xlsx = build_workbook(ticker, profile, st.session_state.get("price"), trends, wiki_block, jobs_block, extras)
     st.write("Everything on the other tabs, in one workbook laid out like the MBGL example.")
     st.download_button("⬇️ Download Excel", xlsx, file_name=f"{ticker}_alt_data_{date.today()}.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary")

@@ -63,9 +63,10 @@ class _Writer:
         return row + len(df) + 2
 
 
-def build_workbook(ticker, profile, price=None, trends=None, wiki=None, jobs=None) -> bytes:
+def build_workbook(ticker, profile, price=None, trends=None, wiki=None, jobs=None, extras=()) -> bytes:
     """trends / wiki: dict(comparison=DataFrame, monthly=DataFrame, source=str)
-    jobs: dict(postings=DataFrame, by_category=..., by_location=..., by_source=...)"""
+    jobs: dict(postings=DataFrame, by_category=..., by_location=..., by_source=...)
+    extras: list of (source name, result dict with "tables" and "note") from the Suggested scrapes tab"""
     buf = io.BytesIO()
     today = date.today().isoformat()
     with pd.ExcelWriter(buf, engine="xlsxwriter") as xw:
@@ -83,6 +84,8 @@ def build_workbook(ticker, profile, price=None, trends=None, wiki=None, jobs=Non
         if jobs is not None:
             index.append(("Job Postings Summary", "Open roles counted by category, location and source"))
             index.append(("Job Postings", "Every open role found"))
+        for src_name, _ in extras:
+            index.append((src_name[:31], "Suggested scrape"))
         w.table(ws, r, pd.DataFrame(index, columns=["Sheet", "What it shows"]))
 
         # Company overview
@@ -128,4 +131,11 @@ def build_workbook(ticker, profile, price=None, trends=None, wiki=None, jobs=Non
             ws, r = w.sheet("Job Postings", f"Scrape of {name} job postings", [f"Scraped {today}"])
             w.table(ws, r, jobs["postings"].sort_values(["Category", "Title"]),
                     widths={"Title": 55, "Location": 28, "URL": 8})
+
+        # One sheet per suggested scrape, tables stacked like the other sheets
+        for src_name, res in extras:
+            ws, r = w.sheet(src_name, f"{name}: {src_name}",
+                            [f"Scraped {today}"] + ([res["note"]] if res.get("note") else []))
+            for tname, tdf in res["tables"].items():
+                r = w.table(ws, r, tdf.head(5000), subtitle=tname)
     return buf.getvalue()
