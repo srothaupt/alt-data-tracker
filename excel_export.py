@@ -63,7 +63,8 @@ class _Writer:
         return row + len(df) + 2
 
 
-def build_workbook(ticker, profile, price=None, trends=None, wiki=None, jobs=None, extras=()) -> bytes:
+def build_workbook(ticker, profile, price=None, trends=None, wiki=None, jobs=None, extras=(),
+                   channel=None) -> bytes:
     """trends / wiki: dict(comparison=DataFrame, monthly=DataFrame, source=str)
     jobs: dict(postings=DataFrame, by_category=..., by_location=..., by_source=...)
     extras: list of (source name, result dict with "tables" and "note") from the Suggested scrapes tab"""
@@ -84,6 +85,11 @@ def build_workbook(ticker, profile, price=None, trends=None, wiki=None, jobs=Non
         if jobs is not None:
             index.append(("Job Postings Summary", "Open roles counted by category, location and source"))
             index.append(("Job Postings", "Every open role found"))
+        channel = channel or {}
+        if channel.get("comparison") is not None:
+            index.append(("Competitor Comparison", "Head-to-head checks: company vs. competitors"))
+        if channel.get("ideas") is not None:
+            index.append(("Channel Check Ideas", "Customer / supplier / partner channel checks to run"))
         for src_name, _ in extras:
             index.append((src_name[:31], "Suggested scrape"))
         w.table(ws, r, pd.DataFrame(index, columns=["Sheet", "What it shows"]))
@@ -131,6 +137,15 @@ def build_workbook(ticker, profile, price=None, trends=None, wiki=None, jobs=Non
             ws, r = w.sheet("Job Postings", f"Scrape of {name} job postings", [f"Scraped {today}"])
             w.table(ws, r, jobs["postings"].sort_values(["Category", "Title"]),
                     widths={"Title": 55, "Location": 28, "URL": 8})
+
+        if channel.get("comparison") is not None:
+            ws, r = w.sheet("Competitor Comparison", f"{name} vs. competitors", [f"Scraped {today}"])
+            w.table(ws, r, channel["comparison"])
+        if channel.get("ideas") is not None:
+            ws, r = w.sheet("Channel Check Ideas", f"Channel check ideas for {name}",
+                            ["Customers, suppliers and partners, measured against competitors"])
+            w.table(ws, r, channel["ideas"], widths={c: 45 for c in channel["ideas"].columns
+                                                     if c not in ("Relationship", "Difficulty", "Idea", "Title")})
 
         # One sheet per suggested scrape, tables stacked like the other sheets
         for src_name, res in extras:
