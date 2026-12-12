@@ -10,7 +10,14 @@ Type a stock ticker, get alternative data for a stock pitch, download it all as 
 | Search interest | Google Trends | Up to 5 terms (company + brands + your extra terms). Year-over-year comparisons for the last 3 months, year to date and last 12 months, plus the monthly index |
 | Job postings | Company career site + LinkedIn | Career sites on Greenhouse, Lever, Ashby and SmartRecruiters are found automatically. Workday sites work if you paste the careers link. LinkedIn's public search adds a sample of roles |
 | Wikipedia views | Wikipedia | Monthly page views, a free backup measure of public interest |
-| Download Excel | All of the above | Same layout as the MBGL example workbook |
+| Suggested scrapes | 9 free sources (below) | Suggests sources that fit the company's industry. Tick the ones you want and run them |
+| Download Excel | All of the above | Same layout as the MBGL example workbook, plus one sheet per suggested scrape you ran |
+
+**Suggested scrapes available:** news headlines (Google News), SEC filings and insider activity,
+App Store ratings and reviews, Reddit mentions, Hacker News buzz, CFPB consumer complaints,
+FDA recalls and adverse events, federal contracts (USAspending.gov) and lobbying spend (U.S. Senate).
+The tab also lists ideas that need a custom scraper for one website (store counts, prices, listings).
+To add your own source, see the top of `scrapers/extra_sources.py`.
 
 ## Run it on your computer (recommended)
 
@@ -62,6 +69,7 @@ scrapers/
   company.py         ticker -> company name, profile, share price
   search_interest.py Google Trends, Trends CSV upload, Wikipedia page views
   job_postings.py    career sites, LinkedIn, job categories
+  extra_sources.py   suggested scrapes: the list of sources, the suggestion rules, one scraper per source
 requirements.txt     packages to install
 ```
 
