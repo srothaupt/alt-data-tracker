@@ -14,7 +14,7 @@ class _Writer:
         self.f_sub = book.add_format({"bold": True})
         self.f_head = book.add_format({"bold": True, "bottom": 1, "text_wrap": True, "valign": "bottom"})
         self.f_pct = book.add_format({"num_format": "0.0%"})
-        self.f_num = book.add_format({"num_format": "#,##0.0"})
+        self.f_num = book.add_format({"num_format": "#,##0.0#"})
         self.f_int = book.add_format({"num_format": "#,##0"})
         self.f_text = book.add_format({})
         self.f_wrap = book.add_format({"text_wrap": True, "valign": "top"})
@@ -37,12 +37,18 @@ class _Writer:
             row += 1
         for j, c in enumerate(df.columns):
             ws.write(row, 1 + j, str(c), self.f_head)
+        metric_col = list(df.columns).index("Metric") if "Metric" in df.columns else None
         for i, rec in enumerate(df.itertuples(index=False), start=row + 1):
+            row_pct = metric_col is not None and "%" in str(rec[metric_col])
             for j, v in enumerate(rec):
                 col = str(df.columns[j])
                 if v is None or (isinstance(v, float) and pd.isna(v)):
                     continue
-                if "%" in col or "Y/Y" in col or "change" in col.lower():
+                if hasattr(v, "item") and not isinstance(v, str):  # numpy number -> plain Python
+                    v = v.item()
+                pct_col = "%" in col or "Y/Y" in col or "change" in col.lower() or col == "Engagement rate"
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and (
+                        pct_col or (row_pct and col == "Value")):
                     ws.write_number(i, 1 + j, float(v), self.f_pct)
                 elif isinstance(v, (int,)) and not isinstance(v, bool):
                     ws.write_number(i, 1 + j, v, self.f_int)
@@ -64,10 +70,12 @@ class _Writer:
 
 
 def build_workbook(ticker, profile, price=None, trends=None, wiki=None, jobs=None, extras=(),
-                   channel=None) -> bytes:
+                   channel=None, competitors=None, social=None, apps=None, glassdoor=None) -> bytes:
     """trends / wiki: dict(comparison=DataFrame, monthly=DataFrame, source=str)
     jobs: dict(postings=DataFrame, by_category=..., by_location=..., by_source=...)
-    extras: list of (source name, result dict with "tables" and "note") from the Suggested scrapes tab"""
+    extras: list of (source name, result dict with "tables" and "note") from the Suggested scrapes tab
+    competitors: dict(names=list, source=str, excerpt=str, url=str)
+    social / apps / glassdoor: dicts of DataFrames from those tabs (see app.py)"""
     buf = io.BytesIO()
     today = date.today().isoformat()
     with pd.ExcelWriter(buf, engine="xlsxwriter") as xw:
@@ -85,6 +93,14 @@ def build_workbook(ticker, profile, price=None, trends=None, wiki=None, jobs=Non
         if jobs is not None:
             index.append(("Job Postings Summary", "Open roles counted by category, location and source"))
             index.append(("Job Postings", "Every open role found"))
+        if competitors and competitors.get("names"):
+            index.append(("Competitors", f"Who the company is compared against ({competitors.get('source', '')})"))
+        if social:
+            index.append(("Social Media", "Followers, posts and engagement by platform vs. competitors"))
+        if apps:
+            index.append(("Apps", "App downloads, ratings and reviews vs. competitors"))
+        if glassdoor:
+            index.append(("Glassdoor", "Employee reviews, ratings, CEO approval, top pros and complaints"))
         channel = channel or {}
         if channel.get("comparison") is not None:
             index.append(("Competitor Comparison", "Head-to-head checks: company vs. competitors"))
@@ -137,6 +153,62 @@ def build_workbook(ticker, profile, price=None, trends=None, wiki=None, jobs=Non
             ws, r = w.sheet("Job Postings", f"Scrape of {name} job postings", [f"Scraped {today}"])
             w.table(ws, r, jobs["postings"].sort_values(["Category", "Title"]),
                     widths={"Title": 55, "Location": 28, "URL": 8})
+
+        if competitors and competitors.get("names"):
+            ws, r = w.sheet("Competitors", f"{name}: competitors used for comparisons",
+                            [f"Source: {competitors.get('source', '')}"] +
+                            ([f"Filing: {competitors['url']}"] if competitors.get("url") else []))
+            r = w.table(ws, r, pd.DataFrame({"Competitor": competitors["names"]}))
+            if competitors.get("excerpt"):
+                ws.write(r, 1, "Competition section of the filing", w.f_sub)
+                ws.merge_range(r + 1, 1, r + 30, 8, competitors["excerpt"][:8000], w.f_wrap)
+
+        if social:
+            ws, r = w.sheet("Social Media", f"{name} vs. competitors: social media", [
+                f"Scraped {today} from public profile pages. 'Data' says whether each number was scraped, "
+                "entered by hand, or not available (platform needs a login or blocked the request).",
+                "Engagement rate = average engagement per recent post (or video) / followers. Compare within a platform."])
+            if social.get("summary") is not None and not social["summary"].empty:
+                r = w.table(ws, r, social["summary"], subtitle="Followers by platform")
+            if social.get("engagement") is not None and not social["engagement"].empty:
+                r = w.table(ws, r, social["engagement"].rename(columns=lambda c: c if c == "Company" else f"{c} engagement %"),
+                            subtitle="Engagement rate by platform")
+            if social.get("detail") is not None:
+                w.table(ws, r, social["detail"], subtitle="Every account", widths={"URL": 8, "Status": 50})
+
+        if apps:
+            ws, r = w.sheet("Apps", f"{name} vs. competitors: mobile apps", [
+                f"Scraped {today}. Google Play shows downloads; Apple doesn't publish downloads, so iPhone apps "
+                "show ratings only."])
+            if apps.get("comparison") is not None:
+                r = w.table(ws, r, apps["comparison"], subtitle="Company vs. competitors")
+            if apps.get("apps") is not None:
+                r = w.table(ws, r, apps["apps"], subtitle="Every app found", widths={"URL": 8, "Status": 40})
+            if apps.get("reviews") is not None:
+                label, rv, bym = apps["reviews"]
+                if bym is not None and not bym.empty:
+                    r = w.table(ws, r, bym, subtitle=f"Recent reviews by month: {label}")
+                w.table(ws, r, rv, subtitle=f"Recent reviews: {label}", widths={"Review": 80, "Title": 30})
+
+        if glassdoor:
+            ws, r = w.sheet("Glassdoor", f"{name}: Glassdoor employee reviews",
+                            [f"Source: {glassdoor.get('source', 'Glassdoor')}",
+                             "'Source' column says where each number came from; 'Not available' = Glassdoor didn't show it."])
+            if glassdoor.get("headline") is not None:
+                r = w.table(ws, r, glassdoor["headline"], widths={"Metric": 48, "Value": 16, "Source": 50})
+            if glassdoor.get("pros") is not None:
+                r = w.table(ws, r, glassdoor["pros"], subtitle="Top 3 pros", widths={"Example": 80})
+                r = w.table(ws, r, glassdoor["cons"], subtitle="Top 3 complaints", widths={"Example": 80})
+            if glassdoor.get("claude") is not None:
+                r = w.table(ws, r, glassdoor["claude"][0], subtitle="Top 3 pros (Claude summary)", widths={"Detail": 80})
+                r = w.table(ws, r, glassdoor["claude"][1], subtitle="Top 3 complaints (Claude summary)", widths={"Detail": 80})
+            if glassdoor.get("compare") is not None:
+                r = w.table(ws, r, glassdoor["compare"], subtitle="Company vs. competitors")
+            if glassdoor.get("monthly") is not None and not glassdoor["monthly"].empty:
+                r = w.table(ws, r, glassdoor["monthly"], subtitle="Recent reviews by month")
+            if glassdoor.get("reviews") is not None and len(glassdoor["reviews"]):
+                w.table(ws, r, glassdoor["reviews"], subtitle="Recent reviews",
+                        widths={"Pros": 60, "Cons": 60, "Title": 30})
 
         if channel.get("comparison") is not None:
             ws, r = w.sheet("Competitor Comparison", f"{name} vs. competitors", [f"Scraped {today}"])
