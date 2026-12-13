@@ -10,6 +10,9 @@ Type a stock ticker, get alternative data for a stock pitch, download it all as 
 | Search interest | Google Trends | Up to 5 terms (company + brands + your extra terms). Year-over-year comparisons for the last 3 months, year to date and last 12 months, plus the monthly index |
 | Job postings | Company career site + LinkedIn | Career sites on Greenhouse, Lever, Ashby and SmartRecruiters are found automatically. Workday sites work if you paste the careers link. LinkedIn's public search adds a sample of roles |
 | Wikipedia views | Wikipedia | Monthly page views, a free backup measure of public interest |
+| Social media | Public profile pages | Followers, posts and engagement on each platform (LinkedIn, YouTube, TikTok, Instagram, Facebook, X, Pinterest, Threads) for the company vs. competitors. Every number is marked *Scraped*, *Entered by hand* or *Not available* |
+| Apps | Google Play + Apple App Store | Downloads (Google Play only; Apple doesn't publish them), star ratings, rating and review counts, recent reviews by month, company vs. competitors |
+| Glassdoor | Glassdoor | Review count, overall rating, average rating of the 5 most recent pages, CEO approval, top 3 pros and complaints, competitor ratings. If Glassdoor blocks the app, save the pages in your browser and upload them |
 | Suggested scrapes → Channel checks | Your competitor list (+ Claude, optional) | MBGL-style ideas about customers, suppliers and partners, plus head-to-head checks (share of search, share of news, hiring, customer hiring mentions, App Store, CFPB) for the company vs. each competitor |
 | Suggested scrapes → More data sources | 9 free sources (below) | Suggests sources that fit the company's industry. Tick the ones you want and run them |
 | Download Excel | All of the above | Same layout as the MBGL example workbook, plus one sheet per suggested scrape you ran |
@@ -52,6 +55,28 @@ You need Python 3.10 or newer ([python.org/downloads](https://www.python.org/dow
 - **Track hiring over time** by saving the Excel each time you scrape (the file name has the date).
 - Results are cached for 6 hours, so re-running the same ticker is instant.
 
+## Competitors
+
+The box at the top of the results is shared by the Social media, Apps, Glassdoor and Channel checks tabs.
+If you don't type competitors in the sidebar, the app reads the **Competition** section of the latest 10-K
+(or the IPO / merger prospectus for a newly listed company like MBGL) and pulls out the names it lists.
+Click *Show the filing's competition section* to check them. With an Anthropic API key, Claude reads the section
+instead, which is more accurate. If the filing names nobody, it falls back to Yahoo Finance's "people also watch".
+
+## What gets blocked, and what to do
+
+Big social networks and Glassdoor limit logged-out visitors, and they block cloud servers more than laptops,
+so run the app on your own computer for the best results.
+
+- **Social media:** LinkedIn and YouTube usually work. TikTok, Instagram and Facebook often block. X, Pinterest
+  and Threads need a login. Blocked rows say so; click the link, read the number, and type it into the table.
+  It's then marked *Entered by hand* in the app and in Excel. If an account is wrong or missing, fix it in
+  *Accounts used* and press **Re-run**.
+- **Apps:** if an app isn't found, paste its App Store / Google Play link in *Company app links*.
+- **Glassdoor:** if it's blocked, open the company's reviews on Glassdoor, sort by *Most recent*, save each of
+  the first 5 pages (Ctrl+S / Cmd+S) and upload the files on the Glassdoor tab. You can also paste the company's
+  Glassdoor reviews link in the sidebar if it picked the wrong company.
+
 ## Tailored ideas from Claude (optional)
 
 The Channel checks tab has a built-in playbook of ideas that's free. For ideas written for the
@@ -81,6 +106,11 @@ scrapers/
   search_interest.py Google Trends, Trends CSV upload, Wikipedia page views
   job_postings.py    career sites, LinkedIn, job categories
   channel_checks.py  competitor head-to-heads, the idea playbook, and Claude-generated ideas
+  competitors.py     competitors from the 10-K's Competition section (or Yahoo as a fallback)
+  presence.py        each company's website, social accounts and app links
+  social.py          followers / posts / engagement per platform
+  apps.py            Google Play and App Store downloads, ratings and reviews
+  glassdoor.py       Glassdoor ratings, CEO approval, pros and complaints (live or from saved pages)
   extra_sources.py   suggested scrapes: the list of sources, the suggestion rules, one scraper per source
 requirements.txt     packages to install
 ```

@@ -6,4 +6,5 @@ yfinance>=0.2.50
 xlsxwriter>=3.1
 altair>=5
 anthropic>=2.20
+google-play-scraper>=1.2.7
 pydantic>=2

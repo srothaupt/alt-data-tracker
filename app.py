@@ -3,7 +3,7 @@
 Run it with:   streamlit run app.py
 """
 from datetime import date
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 import altair as alt
 import pandas as pd
@@ -11,7 +11,8 @@ import requests
 import streamlit as st
 
 from excel_export import build_workbook
-from scrapers import channel_checks as cc, company, extra_sources as xs, job_postings as jp, search_interest as si
+from scrapers import apps as ap, channel_checks as cc, company, competitors as cp, extra_sources as xs, glassdoor as gd
+from scrapers import job_postings as jp, presence as pr, search_interest as si, social as so
 
 st.set_page_config(page_title="Alt Data Tracker", page_icon="📈", layout="wide")
 
@@ -75,6 +76,123 @@ def get_jobs(names, careers_url, use_linkedin):
     return jp.dedupe(allj), log
 
 
+def get_api_key():
+    """Anthropic key from the sidebar box, Streamlit secrets or the environment ('' if none)."""
+    if st.session_state.get("api_key"):
+        return st.session_state["api_key"]
+    try:
+        return st.secrets.get("ANTHROPIC_API_KEY", "")
+    except Exception:  # no secrets file
+        return ""
+
+
+# ---- competitors, social, apps, Glassdoor (cached the same way)
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def get_competitors(ticker, profile_items, use_claude):
+    return cp.find_competitors(ticker, dict(profile_items), get_api_key() if use_claude else "")
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def get_presence(name, website):
+    return pr.find_presence(name, website)
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def get_social(accounts_items):
+    return so.social_table({c: dict(a) for c, a in accounts_items})
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def get_apps(presence_items):
+    return ap.app_table({c: {"search names": list(n), "ios_ids": list(i), "play_ids": list(p)}
+                         for c, n, i, p in presence_items})
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def get_app_reviews(store, app_id):
+    s = jp.make_session()
+    return ap.ios_recent_reviews(app_id, s) if store == "Apple App Store" else ap.play_recent_reviews(app_id)
+
+
+def get_glassdoor(name, url="", pages=5):
+    """Live Glassdoor scrape. Returns the result dict, or {'error': message}. Errors aren't cached."""
+    try:
+        return _glassdoor_cached(name, url, pages)
+    except gd.GlassdoorBlocked as e:
+        return {"error": str(e)}
+    except requests.RequestException as e:
+        return {"error": f"Couldn't reach Glassdoor ({type(e).__name__})."}
+    except Exception as e:
+        return {"error": f"Something went wrong ({type(e).__name__}: {e})."}
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def _glassdoor_cached(name, url, pages):
+    return gd.scrape(name, url, pages)
+
+
+def compare_names():
+    """Company first, then the competitors currently in the box (max 5 so scrapes stay quick)."""
+    first = st.session_state.get("names", [st.session_state["profile"]["Short name"]])[0]
+    comps = [c for c in cc.clean_names(st.session_state.get("comp_text")) if c.lower() != first.lower()]
+    return [first] + comps[:5]
+
+
+def build_presences(names, status=None):
+    """Website, social accounts and app links for each name, keyed by name."""
+    profile = st.session_state["profile"]
+    out = {}
+    for i, n in enumerate(names):
+        if status:
+            status(f"Finding {n}'s website, social accounts and apps…")
+        site = profile.get("Website", "") if i == 0 else ""
+        out[n] = get_presence(n, site)
+    st.session_state["presence"] = out
+    return out
+
+
+def run_social(names, presences, overrides=None):
+    accounts = {}
+    for n in names:
+        acc = dict(presences[n]["accounts"])
+        acc.update({p: h for p, h in (overrides or {}).get(n, {}).items() if h is not None})
+        accounts[n] = {p: acc.get(p, "") for p in pr.PLATFORMS}
+        if not accounts[n]["LinkedIn"]:
+            accounts[n]["LinkedIn"] = pr.guess_linkedin(n)  # checked against the page's company name
+    raw = get_social(tuple((c, tuple(a.items())) for c, a in accounts.items()))
+    for n, acc in accounts.items():  # show the guessed LinkedIn page only if it was confirmed
+        if acc["LinkedIn"].startswith("~"):
+            hit = raw[(raw["Company"] == n) & (raw["Platform"] == "LinkedIn") & raw["Status"].str.startswith("Scraped")]
+            acc["LinkedIn"] = hit["Account"].iloc[0] if len(hit) else ""
+    st.session_state["social_accounts"] = accounts
+    st.session_state["social_raw"] = raw
+    st.session_state.pop("social_editor", None)
+
+
+def run_apps(names, presences, extra_links=""):
+    items = []
+    for i, n in enumerate(names):
+        p = presences[n]
+        ios, play = list(p["ios_ids"]), list(p["play_ids"])
+        if i == 0 and extra_links:
+            _, ios2, play2 = pr.links_from_html(" ".join(f'href="{u}"' for u in split_list(extra_links)))
+            ios, play = ios2 + ios, play2 + play
+        brand = [n] + ([w for w in st.session_state.get("names", [])[1:]] if i == 0 else [])
+        items.append((n, tuple(dict.fromkeys(brand)), tuple(ios), tuple(play)))
+    st.session_state["apps"] = get_apps(tuple(items))
+
+
+def run_glassdoor(names, url="", compare=True):
+    st.session_state["gd"] = get_glassdoor(names[0], url)
+    st.session_state.pop("gd_claude", None)
+    if compare:
+        rows = []
+        for n in names[1:]:
+            res = get_glassdoor(n, "", 1)
+            rows.append(gd.compare_row(n, res) if "error" not in res else {"Company": n, "Status": res["error"]})
+        st.session_state["gd_compare_rows"] = rows
+
+
 def reset_state():
     """Forget the previous ticker's results, but keep the API key for this session."""
     key = st.session_state.get("api_key")
@@ -112,6 +230,16 @@ with st.sidebar:
         )
         use_linkedin = st.checkbox("Search LinkedIn jobs", value=True)
         use_wiki = st.checkbox("Wikipedia page views", value=True)
+        competitors_in = st.text_input(
+            "Competitors (optional)", placeholder="e.g. Autotrader, Cars.com, TrueCar",
+            help="Comma separated. Leave blank and the app reads the competitors named in the latest 10-K.")
+        st.caption("Company vs. competitors")
+        use_social = st.checkbox("Social media", value=True)
+        use_apps = st.checkbox("Apps", value=True)
+        use_gd = st.checkbox("Glassdoor", value=True)
+        gd_url = st.text_input("Glassdoor reviews link (optional)",
+                               placeholder="https://www.glassdoor.com/Reviews/...-Reviews-E123.htm",
+                               help="Only needed if the app picks the wrong company on Glassdoor.")
         run = st.form_submit_button("Scrape", type="primary", width="stretch")
 
 if run and ticker:
@@ -162,6 +290,32 @@ if run and ticker:
         jobs, log = get_jobs(names, careers_url.strip(), use_linkedin)
         st.session_state["jobs"] = jobs
         st.session_state["jobs_log"] = log
+
+        # Competitors: the user's list, or the latest 10-K's competition section
+        if split_list(competitors_in):
+            st.session_state["comp_text"] = ", ".join(split_list(competitors_in))
+            st.session_state["comp_source"] = "you"
+        else:
+            st.write("Reading competitors from the latest 10-K…")
+            comps, src, details = get_competitors(
+                ticker, tuple((k, v) for k, v in profile.items() if isinstance(v, (str, int, float))),
+                bool(get_api_key()))
+            st.session_state["comp_text"] = ", ".join(comps)
+            st.session_state["comp_source"] = src
+            st.session_state["comp_details"] = details
+        st.session_state["gd_url"] = gd_url.strip()
+        if use_social or use_apps or use_gd:
+            cnames = compare_names()
+            pres = build_presences(cnames, st.write)
+            if use_social:
+                st.write("Social media followers and engagement…")
+                run_social(cnames, pres)
+            if use_apps:
+                st.write("App store downloads and ratings…")
+                run_apps(cnames, pres)
+            if use_gd:
+                st.write("Glassdoor reviews…")
+                run_glassdoor(cnames, gd_url.strip())
         status.update(label=f"Done scraping {ticker}", state="complete", expanded=False)
 
 if "ticker" not in st.session_state:
@@ -169,7 +323,9 @@ if "ticker" not in st.session_state:
     st.markdown(
         "Type a **ticker** in the sidebar and press **Scrape**.\n\n"
         "You'll get tabs for **search interest** (Google Trends and Wikipedia) and "
-        "**job postings** (company career sites and LinkedIn), plus a one-click **Excel download**.\n\n"
+        "**job postings** (company career sites and LinkedIn), **social media**, **apps** and **Glassdoor** "
+        "compared with competitors (read from the latest 10-K if you don't list them), plus a one-click "
+        "**Excel download**.\n\n"
         "Tip: if the company is better known by a brand name (MBGL → CARFAX), add it under "
         "*Brand / subsidiary names*."
     )
@@ -185,8 +341,28 @@ for pending, target in (("pending_comps", "comp_text"), ("pending_cust", "cust_t
 name = profile.get("Name") or profile["Short name"]
 st.header(f"{name} ({ticker})")
 
-tab_over, tab_search, tab_jobs, tab_wiki, tab_more, tab_dl = st.tabs(
-    ["Overview", "Search interest", "Job postings", "Wikipedia views", "Suggested scrapes", "Download Excel"],
+# One competitor list shared by the Social media, Apps, Glassdoor and Channel checks tabs
+cbox, cinfo = st.columns([3, 2])
+with cbox:
+    st.text_input("Competitors to compare against (comma separated)", key="comp_text",
+                  placeholder="e.g. Autotrader, Cars.com, TrueCar",
+                  help="Brand names work best. Private companies are fine. After editing, press the "
+                       "'Re-run' button on the Social media, Apps or Glassdoor tab.")
+with cinfo:
+    src = st.session_state.get("comp_source")
+    det = st.session_state.get("comp_details")
+    if src == "you":
+        st.caption("Competitors: from your list.")
+    elif src:
+        st.caption(f"Competitors found automatically from: **{src}**. Check them and edit if needed.")
+    if det and det.get("excerpt"):
+        with st.popover("Show the filing's competition section"):
+            st.markdown(f"[{det['form']} filed {det['filed']}]({det['url']})")
+            st.text(det["excerpt"][:4000])
+
+tab_over, tab_search, tab_jobs, tab_wiki, tab_social, tab_apps, tab_gd, tab_more, tab_dl = st.tabs(
+    ["Overview", "Search interest", "Job postings", "Wikipedia views", "Social media", "Apps", "Glassdoor",
+     "Suggested scrapes", "Download Excel"],
     key="active_tab",
     on_change="rerun",  # remembers which tab you're on, e.g. after uploading a file
 )
@@ -310,6 +486,296 @@ with tab_wiki:
         st.line_chart(wiki, color=SERIES_COLORS[: len(wiki.columns)], y_label="Page views per month")
 
 
+# ---- Social media, Apps, Glassdoor helpers
+def highlight_bar(df, value_col, label_col, first, fmt=",.0f", title=None):
+    """Horizontal bars with the company in blue and competitors in grey."""
+    d = df[[label_col, value_col]].dropna().copy()
+    d["who"] = d[label_col].eq(first).map({True: first, False: "Competitors"})
+    return alt.Chart(d).mark_bar(cornerRadiusEnd=4).encode(
+        x=alt.X(f"{value_col}:Q", title=value_col, axis=alt.Axis(format=fmt.lstrip(","))),
+        y=alt.Y(f"{label_col}:N", sort="-x", title=None, axis=alt.Axis(labelLimit=220)),
+        color=alt.Color("who:N", scale=alt.Scale(domain=[first, "Competitors"], range=[SERIES_COLORS[0], "#9c9c9c"]),
+                        legend=None),
+        tooltip=[label_col, alt.Tooltip(f"{value_col}:Q", format=fmt)],
+    ).properties(height=36 * len(d) + 20, title=title or "")
+
+
+def data_status(status):
+    s = str(status or "")
+    if s.startswith("Scraped"):
+        return "Scraped"
+    if s.startswith("Entered"):
+        return "Entered by hand"
+    if s.startswith("No "):
+        return "No account / app found"
+    return "Not available"
+
+
+def comp_needs_rerun(names, key):
+    """True if the competitor box changed since this tab last ran."""
+    return st.session_state.get(f"{key}_names") not in (None, names)
+
+
+# ---- Social media
+with tab_social:
+    cnames = compare_names()
+    st.caption("Followers, posts and engagement on every platform the company and its competitors use. Numbers come "
+               "from public profile pages. Platforms that hide numbers from logged-out visitors are marked "
+               "**Not available**: open the link and type the number into the table (it's then marked *Entered by hand*).")
+    acc = st.session_state.get("social_accounts")
+    overrides = None
+    if acc:
+        with st.expander("Accounts used: fix a wrong handle or paste a profile link, then press Re-run"):
+            acc_df = pd.DataFrame(acc).T.reindex(columns=pr.PLATFORMS)
+            acc_df.index.name = "Company"
+            acc_edit = st.data_editor(acc_df, key="acc_editor", width="stretch")
+            found = {c: st.session_state.get("presence", {}).get(c, {}) for c in acc}
+            st.caption("Found from links on each company's website and from Wikidata. Websites read: " + "; ".join(
+                f"{c}: {p.get('Website') or 'not found'} ({p.get('Website status', '')})" for c, p in found.items()))
+            overrides = {c: {p: pr.handle_from_text(p, v if isinstance(v, str) else "") for p, v in row.items()}
+                         for c, row in acc_edit.iterrows()}
+    changed = comp_needs_rerun(cnames, "social")
+    label = "Scrape social media" if not acc else ("Re-run (competitors changed)" if changed else "Re-run social media")
+    if st.button(label, type="primary" if (not acc or changed) else "secondary", key="social_go"):
+        with st.spinner("Checking each platform (about 1 second per account)…"):
+            run_social(cnames, build_presences(cnames), overrides)
+            st.session_state["social_names"] = cnames
+            st.session_state.pop("acc_editor", None)
+        st.rerun()
+    if acc and "social_names" not in st.session_state:
+        st.session_state["social_names"] = cnames
+
+    raw = st.session_state.get("social_raw")
+    if raw is not None and not raw.empty:
+        num_cols = ["Followers", "Posts", "Engagement", "Engagement rate", "Posts last 90 days"]
+        st.subheader("Every account")
+        edited = st.data_editor(
+            raw, key="social_editor", hide_index=True, width="stretch",
+            disabled=["Company", "Platform", "Account", "URL", "Engagement metric", "Status"],
+            column_config={
+                "URL": st.column_config.LinkColumn("Link", display_text="open"),
+                "Followers": st.column_config.NumberColumn(format="localized"),
+                "Posts": st.column_config.NumberColumn(format="localized"),
+                "Engagement": st.column_config.NumberColumn(format="localized"),
+                "Engagement rate": st.column_config.NumberColumn(format="percent",
+                                                                 help="Engagement ÷ followers"),
+            })
+        # Mark rows the user typed numbers into
+        diff = (edited[num_cols].fillna(-1) != raw[num_cols].fillna(-1)).any(axis=1)
+        final = edited.copy()
+        final.loc[diff, "Status"] = "Entered by hand"
+        final["Data"] = final["Status"].map(data_status)
+        st.session_state["social_final"] = final
+
+        counts = final["Data"].value_counts()
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Accounts scraped", int(counts.get("Scraped", 0)))
+        m2.metric("Entered by hand", int(counts.get("Entered by hand", 0)))
+        m3.metric("Not available", int(counts.get("Not available", 0)))
+
+        summ = so.summary(final, cnames[0])
+        st.session_state["social_summary"] = summ
+        st.subheader("Followers: company vs. competitors")
+        pct = [c for c in summ.columns if "%" in c]
+        st.dataframe(summ.style.format({c: "{:.0%}" for c in pct}, na_rep="–", precision=0, thousands=","),
+                     hide_index=True, width="stretch")
+        st.caption("– means the account wasn't found or the platform hid the number. Totals only add up "
+                   "platforms where a number is available, so compare like with like.")
+        if summ["Total followers (where available)"].notna().any():
+            st.altair_chart(highlight_bar(summ, "Total followers (where available)", "Company", cnames[0]),
+                            width="stretch")
+        eng = final.dropna(subset=["Engagement rate"])
+        if not eng.empty:
+            st.subheader("Engagement rate by platform")
+            er = eng.pivot_table(index="Company", columns="Platform", values="Engagement rate", aggfunc="mean")
+            er = er.reindex([c for c in cnames if c in er.index])
+            st.session_state["social_engagement"] = er.reset_index()
+            st.dataframe(er.style.format("{:.2%}", na_rep="–"), width="stretch")
+            st.caption("LinkedIn and Instagram: average likes (+ comments) per recent post ÷ followers. "
+                       "YouTube: average views per recent video ÷ subscribers. TikTok: lifetime likes per video ÷ "
+                       "followers. Compare companies within one platform, not across platforms.")
+    elif not acc:
+        st.info("Social media wasn't scraped yet. Press **Scrape social media**.")
+
+# ---- Apps
+with tab_apps:
+    cnames = compare_names()
+    st.caption("Downloads, ratings and reviews for each company's apps on Google Play and the Apple App Store. "
+               "Google Play shows downloads; Apple keeps downloads private, so iPhone apps show ratings only.")
+    st.text_input("Company app links (optional)", key="app_links",
+                  placeholder="Paste App Store / Google Play links if the app wasn't found, comma separated")
+    have = st.session_state.get("apps")
+    changed = comp_needs_rerun(cnames, "apps")
+    label = "Scrape apps" if have is None else ("Re-run (competitors changed)" if changed else "Re-run apps")
+    if st.button(label, type="primary" if (have is None or changed) else "secondary", key="apps_go"):
+        with st.spinner("Looking up apps…"):
+            run_apps(cnames, build_presences(cnames), st.session_state.get("app_links", ""))
+            st.session_state["apps_names"] = cnames
+        st.rerun()
+    if have is not None and "apps_names" not in st.session_state:
+        st.session_state["apps_names"] = cnames
+    if have is not None:
+        comp = ap.comparison(have, cnames[0])
+        st.session_state["apps_comp"] = comp
+        st.subheader("Company vs. competitors")
+        st.dataframe(comp.style.format({"Share of ratings %": "{:.0%}", "iPhone rating": "{:.2f}",
+                                        "Android rating": "{:.2f}"}, na_rep="–", precision=0, thousands=","),
+                     hide_index=True, width="stretch")
+        left, right = st.columns(2)
+        if comp["Total ratings (both stores, all apps)"].notna().any():
+            left.altair_chart(highlight_bar(comp, "Total ratings (both stores, all apps)", "Company", cnames[0],
+                                            title="Ratings, both stores"), width="stretch")
+        if comp["Android downloads (exact est.)"].notna().any():
+            right.altair_chart(highlight_bar(comp, "Android downloads (exact est.)", "Company", cnames[0],
+                                             title="Google Play downloads (top app)"), width="stretch")
+        st.subheader("Every app found")
+        show = have.assign(Data=have["Status"].map(data_status))
+        st.dataframe(show, hide_index=True, width="stretch",
+                     column_config={"URL": st.column_config.LinkColumn("Link", display_text="open")})
+        st.caption("Google Play 'Downloads' is Google's public range (e.g. 10,000,000+); 'exact est.' is the "
+                   "more precise number inside the Play page. Ratings = star ratings, Written reviews = ratings "
+                   "with text. Save the Excel each time you scrape to track growth.")
+
+        ok = have[have["Status"] == "Scraped"].dropna(subset=["App ID"])
+        if not ok.empty:
+            st.subheader("Recent reviews")
+            opts = {f"{r['Company']}: {r['App']} ({r['Store']})": (r["Store"], r["App ID"], r["Company"], r["App"])
+                    for r in ok.to_dict("records")}
+            pick = st.selectbox("App", list(opts), key="app_pick")
+            store, app_id, comp_name, app_name = opts[pick]
+            try:
+                rv = get_app_reviews(store, str(app_id))
+            except Exception as e:
+                rv = pd.DataFrame()
+                st.warning(f"Couldn't load reviews ({type(e).__name__}).")
+            if rv is not None and not rv.empty:
+                bym = ap.reviews_by_month(rv)
+                st.session_state["app_reviews"] = (pick, rv, bym)
+                c1, c2 = st.columns(2)
+                c1.metric(f"Avg rating, last {len(rv)} reviews", f"{rv['Rating'].mean():.2f}")
+                c2.metric("1-2 star share", f"{(rv['Rating'] <= 2).mean():.0%}")
+                st.line_chart(bym.set_index("Month")[["Avg rating"]], color=SERIES_COLORS[0], y_label="Avg stars")
+                with st.expander(f"All {len(rv)} recent reviews"):
+                    st.dataframe(rv, hide_index=True, width="stretch")
+    else:
+        st.info("Apps weren't scraped yet. Press **Scrape apps**.")
+
+# ---- Glassdoor
+with tab_gd:
+    cnames = compare_names()
+    st.caption("Employee reviews: how many there are, the average rating overall and in the 5 most recent pages "
+               "(about 50 reviews), CEO approval, and the most common pros and complaints.")
+    c1, c2 = st.columns([3, 1])
+    gd_link = c1.text_input("Glassdoor reviews link (optional)", value=st.session_state.get("gd_url", ""),
+                            key="gd_url_box", placeholder="https://www.glassdoor.com/Reviews/...-Reviews-E123.htm")
+    gd_compare = c2.checkbox("Compare competitors", value=True, key="gd_compare_cb")
+    have = st.session_state.get("gd")
+    if st.button("Scrape Glassdoor" if have is None else "Re-run Glassdoor", key="gd_go",
+                 type="primary" if have is None else "secondary"):
+        with st.spinner("Reading Glassdoor (a few seconds per page)…"):
+            st.session_state["gd_url"] = gd_link.strip()
+            run_glassdoor(cnames, gd_link.strip(), gd_compare)
+        st.rerun()
+
+    res = st.session_state.get("gd")
+    if res and "error" in res:
+        search = f"https://www.glassdoor.com/Search/results.htm?keyword={quote_plus(cnames[0])}"
+        st.warning(f"{res['error']} Glassdoor blocks most automated visitors, so this is common.")
+        st.markdown(
+            "**Get the same numbers in about 2 minutes:**\n"
+            f"1. Open [{cnames[0]} on Glassdoor]({search}), click the company, then **Reviews**\n"
+            "2. Sort by **Most recent**\n"
+            "3. Save the page: **Ctrl+S** (Windows) or **Cmd+S** (Mac). Click **Next** and save again, for 5 pages\n"
+            "4. Upload all the saved files here:")
+    up = st.file_uploader("Saved Glassdoor review pages (.html)", type=["html", "htm"], accept_multiple_files=True,
+                          key="gd_upload")
+    if up:
+        parsed = gd.from_uploads([(f.name, f.getvalue()) for f in up])
+        if len(parsed["reviews"]) or parsed["ratings"]:
+            parsed["source"] = f"{len(up)} saved page(s) you uploaded"
+            res = st.session_state["gd"] = parsed
+        else:
+            st.error("Couldn't find review data in those files. Save the page while the reviews are showing.")
+
+    if res and "error" not in res:
+        hl = gd.headline(res)
+        st.session_state["gd_headline"] = hl
+        st.markdown(f"Source: {res.get('source') or 'Glassdoor, scraped ' + str(date.today())}"
+                    + (f" · [open on Glassdoor]({res['url']})" if res.get("url") else ""))
+        val = dict(zip(hl["Metric"], hl["Value"]))
+        recent_key = next((k for k in val if k.startswith("Avg rating, last")), None)
+        fmt = lambda v, f: "n/a" if v is None or (isinstance(v, float) and pd.isna(v)) else f.format(v)
+        m = st.columns(4)
+        m[0].metric("Reviews", fmt(val.get("Total reviews on Glassdoor"), "{:,}"))
+        m[1].metric("Overall rating", fmt(val.get("Overall rating (all time, out of 5)"), "{:.1f} / 5"))
+        m[2].metric("Recent avg rating", fmt(val.get(recent_key), "{:.2f} / 5"),
+                    help=recent_key)
+        m[3].metric("CEO approval", fmt(val.get("CEO approval %"), "{:.0%}"), help=val.get("CEO") or None)
+
+        def show_val(metric, v):
+            if v is None or (isinstance(v, float) and pd.isna(v)):
+                return "n/a"
+            if "%" in metric and isinstance(v, (int, float)):
+                return f"{v:.0%}"
+            if isinstance(v, float):
+                return f"{v:.2f}"
+            return f"{v:,}" if isinstance(v, int) else str(v)
+        st.dataframe(hl.assign(Value=[show_val(a, b) for a, b in zip(hl["Metric"], hl["Value"])]),
+                     hide_index=True, width="stretch")
+
+        rv = res["reviews"]
+        if rv is not None and len(rv):
+            pros, cons = gd.themes(rv, "Pros"), gd.themes(rv, "Cons")
+            st.session_state["gd_themes"] = (pros, cons)
+            st.subheader(f"Top 3 pros and complaints (from {len(rv)} recent reviews)")
+            l, r = st.columns(2)
+            with l:
+                st.markdown("**Pros**")
+                st.dataframe(pros.style.format({"% of reviews": "{:.0%}"}), hide_index=True, width="stretch")
+            with r:
+                st.markdown("**Complaints**")
+                st.dataframe(cons.style.format({"% of reviews": "{:.0%}"}), hide_index=True, width="stretch")
+            st.caption("Counted by matching each review's pros and cons to themes (pay, management, work/life "
+                       "balance, ...).")
+            if get_api_key():
+                if st.button("Summarize with Claude instead", key="gd_claude_go"):
+                    with st.spinner("Asking Claude…"):
+                        try:
+                            st.session_state["gd_claude"] = gd.claude_themes(rv, cnames[0], get_api_key())
+                        except Exception as e:
+                            st.error(f"Couldn't get a summary from Claude: {e}")
+                if st.session_state.get("gd_claude"):
+                    cp_pros, cp_cons = st.session_state["gd_claude"]
+                    l, r = st.columns(2)
+                    l.markdown("**Pros (Claude)**")
+                    l.dataframe(cp_pros, hide_index=True, width="stretch")
+                    r.markdown("**Complaints (Claude)**")
+                    r.dataframe(cp_cons, hide_index=True, width="stretch")
+            else:
+                st.caption("Add an Anthropic API key on the Suggested scrapes tab to have Claude write the themes.")
+            mon = gd.monthly(rv)
+            if len(mon) > 1:
+                st.subheader("Recent reviews by month")
+                st.bar_chart(mon.set_index("Month")["Avg rating"], color=SERIES_COLORS[0], y_label="Avg stars")
+            with st.expander(f"All {len(rv)} recent reviews"):
+                st.dataframe(rv, hide_index=True, width="stretch")
+
+    rows = st.session_state.get("gd_compare_rows")
+    if rows and res and "error" not in res:
+        tbl = pd.DataFrame([gd.compare_row(cnames[0], res)] + rows)
+        st.session_state["gd_compare"] = tbl
+        st.subheader("Company vs. competitors")
+        st.dataframe(tbl.style.format({"CEO approval %": "{:.0%}", "Recommend %": "{:.0%}"}, na_rep="–",
+                                      precision=2), hide_index=True, width="stretch")
+        st.caption("Competitors' 'recent' rating uses their first page of most-recent reviews only.")
+    elif rows:
+        st.session_state["gd_compare"] = pd.DataFrame(rows)
+        with st.expander("Competitors on Glassdoor"):
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    if res is None:
+        st.info("Glassdoor wasn't scraped yet. Press **Scrape Glassdoor**.")
+
+
 # ---- Suggested scrapes
 @st.cache_data(ttl=6 * 3600, show_spinner=False)
 def _run_extra_cached(key, names, profile_items):
@@ -329,16 +795,6 @@ def run_extra(key, names, profile_items):
         return {"error": f"Something went wrong ({type(e).__name__}: {e})."}
 
 
-def get_api_key():
-    """Anthropic key from the sidebar box, Streamlit secrets or the environment ('' if none)."""
-    if st.session_state.get("api_key"):
-        return st.session_state["api_key"]
-    try:
-        return st.secrets.get("ANTHROPIC_API_KEY", "")
-    except Exception:  # no secrets file
-        return ""
-
-
 @st.cache_data(ttl=6 * 3600, show_spinner=False)
 def get_similar(ticker):
     return cc.similar_tickers(ticker)
@@ -355,9 +811,8 @@ with sub_channel:
     )
     c1, c2 = st.columns(2)
     with c1:
-        st.text_input("Competitors (comma separated)", key="comp_text",
-                      placeholder="e.g. AutoCheck, CarGurus",
-                      help="Use brand names people search for. Private companies are fine.")
+        st.markdown("**Competitors:** " + (st.session_state.get("comp_text") or "none yet") +
+                    "  \n*(edit them in the box at the top of the page)*")
         hints = get_similar(ticker)
         if hints:
             st.caption("Yahoo's 'people also watch' tickers (not always real competitors): " + ", ".join(hints))
@@ -536,8 +991,32 @@ with tab_dl:
     extras = [(xs.SOURCE_BY_KEY[k].name, r) for k, r in st.session_state.get("extra_results", {}).items()
               if "error" not in r]
     channel = {"ideas": st.session_state.get("ideas_df"), "comparison": st.session_state.get("h2h_table")}
-    xlsx = build_workbook(ticker, profile, st.session_state.get("price"), trends, wiki_block, jobs_block, extras,
-                          channel)
+    ss = st.session_state
+    det = ss.get("comp_details") or {}
+    comp_block = {"names": cc.clean_names(ss.get("comp_text")),
+                  "source": "your list" if ss.get("comp_source") == "you" else ss.get("comp_source", ""),
+                  "excerpt": det.get("excerpt", ""), "url": det.get("url", "")}
+    social_block = None
+    if ss.get("social_final") is not None:
+        social_block = {"summary": ss.get("social_summary"), "engagement": ss.get("social_engagement"),
+                        "detail": ss["social_final"]}
+    apps_block = None
+    if ss.get("apps") is not None:
+        apps_block = {"comparison": ss.get("apps_comp"),
+                      "apps": ss["apps"].assign(Data=ss["apps"]["Status"].map(data_status)),
+                      "reviews": ss.get("app_reviews")}
+    gd_block = None
+    gd_res = ss.get("gd")
+    if gd_res and "error" not in gd_res and ss.get("gd_headline") is not None:
+        pros, cons = ss.get("gd_themes", (None, None))
+        gd_block = {"source": gd_res.get("source") or f"Glassdoor, scraped {date.today()} ({gd_res.get('url', '')})",
+                    "headline": ss["gd_headline"], "pros": pros, "cons": cons, "claude": ss.get("gd_claude"),
+                    "compare": ss.get("gd_compare"), "monthly": gd.monthly(gd_res["reviews"]),
+                    "reviews": gd_res["reviews"]}
+    elif ss.get("gd_compare") is not None:
+        gd_block = {"source": "Glassdoor (company page blocked; competitors only)", "compare": ss["gd_compare"]}
+    xlsx = build_workbook(ticker, profile, ss.get("price"), trends, wiki_block, jobs_block, extras, channel,
+                          competitors=comp_block, social=social_block, apps=apps_block, glassdoor=gd_block)
     st.write("Everything on the other tabs, in one workbook laid out like the MBGL example.")
     st.download_button("⬇️ Download Excel", xlsx, file_name=f"{ticker}_alt_data_{date.today()}.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary")
