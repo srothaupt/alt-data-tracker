@@ -17,7 +17,7 @@ from scrapers import job_postings as jp, presence as pr, search_interest as si, 
 st.set_page_config(page_title="Alt Data Tracker", page_icon="📈", layout="wide")
 
 # Fixed series colors (validated colorblind-safe palette), always in this order.
-SERIES_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"]
+SERIES_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#7a5af8"]
 
 
 # ------------------------------------------------------------------ cached scrapers
@@ -962,7 +962,9 @@ with sub_sources:
                 st.line_chart(cdf, color=SERIES_COLORS[: len(cdf.columns)])
         for i, (tname, tdf) in enumerate(res["tables"].items()):
             with st.expander(f"{tname} ({len(tdf):,} rows)", expanded=i == 0):
-                cfg = {"URL": st.column_config.LinkColumn("Link", display_text="open")} if "URL" in tdf.columns else None
+                cfg = {"URL": st.column_config.LinkColumn("Link", display_text="open")} if "URL" in tdf.columns else {}
+                cfg.update({c: st.column_config.NumberColumn(format="percent") for c in tdf.columns
+                            if str(c).lower().startswith("change") and pd.api.types.is_numeric_dtype(tdf[c])})
                 st.dataframe(tdf, hide_index=True, width="stretch", column_config=cfg)
 
     ideas = xs.custom_ideas(profile)
