@@ -23,9 +23,12 @@ from xml.etree import ElementTree
 
 import pandas as pd
 
-from .common import BROWSER_UA, SourceUnavailable, get_with_retry, make_session
+from .common import BROWSER_UA, get_with_retry, make_session
 from .company import SEC_UA
-from .market_apis import run_crypto, run_fx
+
+
+class SourceUnavailable(Exception):
+    """The website refused or returned nothing useful. Message is shown to the user."""
 
 
 def _norm(s):
@@ -462,8 +465,6 @@ class Source:
     # sector/industry words that make this source especially relevant
     strong_for: list = field(default_factory=list)
     always_useful: bool = False
-    # words in the business description that make this source a strong fit on their own
-    strong_in_summary: list = field(default_factory=list)
 
 
 SOURCES = [
@@ -500,20 +501,6 @@ SOURCES = [
     Source("hackernews", "Hacker News buzz", "Tech-community stories mentioning the company over the past 2 years.",
            "Developer interest is a leading indicator for software, cloud and AI products.", run_hackernews,
            strong_for=["software", "technology", "semiconductor", "internet", "communication"]),
-    Source("crypto", "Crypto prices & activity", "Bitcoin and Ether prices (Coinbase), crypto Fear & Greed sentiment, Bitcoin hashrate "
-           "and DeFi value locked by month, plus the stock's correlation and beta to Bitcoin.",
-           "For crypto-exposed stocks (exchanges, brokers, miners, bitcoin treasuries) crypto prices and activity "
-           "drive revenue, so show how tightly the stock tracks them.", run_crypto,
-           strong_in_summary=["bitcoin", "crypto", "cryptocurrency", "cryptocurrencies", "blockchain",
-                              "digital asset", "digital assets", "stablecoin", "ethereum"]),
-    Source("fx", "Currency moves (FX)", "Monthly dollar value of the euro, pound, yen, yuan, peso and 6 other currencies "
-           "(European Central Bank), with 1- and 3-year changes.",
-           "A stronger dollar shrinks reported overseas sales; quantify the FX headwind or tailwind for the pitch.",
-           run_fx,
-           strong_for=["travel", "lodging", "airlines", "luxury", "apparel", "semiconductor", "auto parts",
-                       "farm", "chemicals", "beverages", "household", "medical devices"],
-           strong_in_summary=["international", "europe", "european", "worldwide", "countries",
-                              "internationally", "foreign"]),
 ]
 SOURCE_BY_KEY = {s.key: s for s in SOURCES}
 
@@ -531,11 +518,8 @@ def suggest(profile: dict):
     for src in SOURCES:
         hits = [w for w in src.strong_for if _has(w, head)]
         body_hits = [w for w in src.strong_for if _has(w, text)]
-        summary_hits = [w for w in src.strong_in_summary if _has(w, text)]
         if src.always_useful:
             fit, reason = "High", "Useful for every company."
-        elif summary_hits:
-            fit, reason = "High", f"Its business description mentions '{summary_hits[0]}'."
         elif hits:
             fit, reason = "High", f"Fits its industry ({profile.get('Industry') or profile.get('Sector')})."
         elif body_hits:
