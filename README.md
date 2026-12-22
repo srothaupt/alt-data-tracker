@@ -14,15 +14,12 @@ Type a stock ticker, get alternative data for a stock pitch, download it all as 
 | Apps | Google Play + Apple App Store | Downloads (Google Play only; Apple doesn't publish them), star ratings, rating and review counts, recent reviews by month, company vs. competitors |
 | Glassdoor | Glassdoor | Review count, overall rating, average rating of the 5 most recent pages, CEO approval, top 3 pros and complaints, competitor ratings. If Glassdoor blocks the app, save the pages in your browser and upload them |
 | Suggested scrapes → Channel checks | Your competitor list (+ Claude, optional) | MBGL-style ideas about customers, suppliers and partners, plus head-to-head checks (share of search, share of news, hiring, customer hiring mentions, App Store, CFPB) for the company vs. each competitor |
-| Suggested scrapes → More data sources | 11 free sources (below) | Suggests sources that fit the company's industry. Tick the ones you want and run them |
+| Suggested scrapes → More data sources | 9 free sources (below) | Suggests sources that fit the company's industry. Tick the ones you want and run them |
 | Download Excel | All of the above | Same layout as the MBGL example workbook, plus one sheet per suggested scrape you ran |
 
 **Suggested scrapes available:** news headlines (Google News), SEC filings and insider activity,
 App Store ratings and reviews, Reddit mentions, Hacker News buzz, CFPB consumer complaints,
-FDA recalls and adverse events, federal contracts (USAspending.gov), lobbying spend (U.S. Senate),
-crypto prices and activity (Coinbase, alternative.me Fear & Greed, mempool.space hashrate, DefiLlama TVL, with the
-stock's correlation and beta to Bitcoin) and currency moves vs. the dollar (European Central Bank).
-The last two come from the free, no-key APIs listed at github.com/nekt0/free-trading-apis.
+FDA recalls and adverse events, federal contracts (USAspending.gov) and lobbying spend (U.S. Senate).
 The tab also lists ideas that need a custom scraper for one website (store counts, prices, listings).
 To add your own source, see the top of `scrapers/extra_sources.py`.
 
@@ -115,7 +112,6 @@ scrapers/
   apps.py            Google Play and App Store downloads, ratings and reviews
   glassdoor.py       Glassdoor ratings, CEO approval, pros and complaints (live or from saved pages)
   extra_sources.py   suggested scrapes: the list of sources, the suggestion rules, one scraper per source
-  market_apis.py     crypto and currency data from free market APIs (Coinbase, ECB, mempool.space, DefiLlama)
 requirements.txt     packages to install
 ```
 
